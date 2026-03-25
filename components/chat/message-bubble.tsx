@@ -4,6 +4,7 @@ import { format } from "date-fns";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
+import { memo } from "react";
 import { Copy, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -14,9 +15,9 @@ type Props = {
   message: ChatMessage;
 };
 
-export function MessageBubble({ message }: Props) {
+export const MessageBubble = memo(function MessageBubble({ message }: Props) {
   const isUser = message.role === "user";
-  const isStreamingAssistant = !isUser && message.content.length === 0;
+  const isStreamingAssistant = !isUser && (message.streaming ?? message.content.length === 0);
 
   const speak = () => {
     if (!message.content.trim() || typeof window === "undefined") return;
@@ -56,10 +57,18 @@ export function MessageBubble({ message }: Props) {
         )}
       >
         {isStreamingAssistant ? (
-          <div className="flex items-center gap-1.5 py-1" aria-live="polite">
-            <span className="size-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:-0.2s]" />
-            <span className="size-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:-0.1s]" />
-            <span className="size-2 animate-bounce rounded-full bg-muted-foreground/70" />
+          <div className="py-1" aria-live="polite">
+            {message.content.length === 0 ? (
+              <div className="flex items-center gap-1.5" aria-live="polite">
+                <span className="size-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:-0.2s]" />
+                <span className="size-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:-0.1s]" />
+                <span className="size-2 animate-bounce rounded-full bg-muted-foreground/70" />
+              </div>
+            ) : (
+              <div className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground/95">
+                {message.content}
+              </div>
+            )}
           </div>
         ) : (
           <div className="prose prose-invert max-w-none text-[15px] leading-relaxed prose-pre:rounded-xl prose-pre:border prose-pre:border-border/50 prose-p:my-2 prose-headings:my-3">
@@ -102,4 +111,4 @@ export function MessageBubble({ message }: Props) {
       </div>
     </div>
   );
-}
+});

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { rateLimit } from "@/lib/rate-limit";
 import { readOtpSession } from "@/lib/session";
+import { CHAT_MODEL_OPTIONS } from "@/lib/chat-models";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -41,10 +42,18 @@ export async function POST(req: NextRequest) {
 
     const { messages, model } = bodySchema.parse(await req.json());
     const provider = process.env.AI_PROVIDER ?? "openrouter";
-    const selectedModel =
+    const cheapestFallback =
+      CHAT_MODEL_OPTIONS[0]?.id ?? "google/gemini-2.0-flash-001";
+
+    const rawSelectedModel =
       model ??
       process.env.DEFAULT_MODEL ??
-      (provider === "groq" ? "llama-3.1-8b-instant" : "google/gemini-2.0-flash-lite-001");
+      (provider === "groq" ? "llama-3.1-8b-instant" : cheapestFallback);
+
+    const selectedModel =
+      CHAT_MODEL_OPTIONS.some((m) => m.id === rawSelectedModel)
+        ? rawSelectedModel
+        : cheapestFallback;
 
     const apiUrl =
       provider === "groq"

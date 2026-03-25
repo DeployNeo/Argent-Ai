@@ -42,7 +42,6 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -51,7 +50,6 @@ import { toast } from "sonner";
 import {
   CHAT_MODEL_BUDGET_OPTIONS,
   CHAT_MODEL_OPTIONS,
-  CHAT_MODEL_PREMIUM_OPTIONS,
   defaultChatModelFromEnv,
 } from "@/lib/chat-models";
 import { cn } from "@/lib/utils";
@@ -108,8 +106,11 @@ export default function ChatPage() {
   const [sidebarQuery, setSidebarQuery] = useState("");
   const [selectedModel, setSelectedModel] = useState(defaultChatModelFromEnv);
   const feedRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const voiceBaseRef = useRef("");
+  const voiceAutoSendRef = useRef(false);
+  const voiceHasSentRef = useRef(false);
   const creatingInitialChatRef = useRef(false);
   const voice = useVoiceDictation();
 
@@ -207,7 +208,27 @@ export default function ChatPage() {
   }, [user, activeId, pending]);
 
   useEffect(() => {
-    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
+    const el = feedRef.current;
+    if (!el) return;
+
+    // Only autoscroll if the user is near the bottom.
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const shouldStick = pending || distanceFromBottom < 220;
+    if (!shouldStick) return;
+
+    if (scrollRafRef.current) {
+      cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: pending ? "auto" : "smooth",
+      });
+    });
+
+    return () => {
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+    };
   }, [messages, pending]);
 
   const handleNewChat = async () => {
@@ -265,16 +286,48 @@ export default function ChatPage() {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let text = "";
+    let rafId: number | null = null;
+
+    const setAssistantStreamingContent = (content: string) => {
+      setMessages((prev) => {
+        if (prev.length === 0) return prev;
+        const next = prev.slice();
+        const lastIndex = next.length - 1;
+        next[lastIndex] = { ...next[lastIndex], content };
+        return next;
+      });
+    };
+
+    const setAssistantStreamingDone = (content: string) => {
+      setMessages((prev) => {
+        if (prev.length === 0) return prev;
+        const next = prev.slice();
+        const lastIndex = next.length - 1;
+        next[lastIndex] = { ...next[lastIndex], content, streaming: false };
+        return next;
+      });
+    };
+
+    const scheduleStreamingUpdate = () => {
+      if (rafId != null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setAssistantStreamingContent(text);
+      });
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       text += decoder.decode(value, { stream: true });
-      setMessages((prev) =>
-        prev.map((msg, idx) =>
-          idx === prev.length - 1 ? { ...msg, content: text } : msg,
-        ),
-      );
+      scheduleStreamingUpdate();
     }
+
+    if (rafId != null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    setAssistantStreamingDone(text);
     return text;
   };
 
@@ -303,6 +356,7 @@ export default function ChatPage() {
       role: "assistant",
       content: "",
       createdAt: Date.now(),
+      streaming: true,
     };
     const optimistic = [...messages, userMessage, assistantPlaceholder];
     setMessages(optimistic);
@@ -323,7 +377,10 @@ export default function ChatPage() {
         setMessages((prev) => {
           const next = [...prev];
           const last = next[next.length - 1];
-          if (last?.role === "assistant" && !last.content) next.pop();
+          if (last?.role === "assistant") {
+            if (!last.content) next.pop();
+            else next[next.length - 1] = { ...last, streaming: false };
+          }
           return next;
         });
         toast.message("Stopped.", { description: "Generation cancelled." });
@@ -353,6 +410,7 @@ export default function ChatPage() {
       role: "assistant",
       content: "",
       createdAt: Date.now(),
+      streaming: true,
     };
     const optimistic = [...trimmed, assistantPlaceholder];
     setMessages(optimistic);
@@ -371,7 +429,10 @@ export default function ChatPage() {
         setMessages((prev) => {
           const next = [...prev];
           const last = next[next.length - 1];
-          if (last?.role === "assistant" && !last.content) next.pop();
+          if (last?.role === "assistant") {
+            if (!last.content) next.pop();
+            else next[next.length - 1] = { ...last, streaming: false };
+          }
           return next;
         });
         toast.message("Stopped.", { description: "Regeneration cancelled." });
@@ -389,20 +450,37 @@ export default function ChatPage() {
       voice.stop();
       return;
     }
-    voiceBaseRef.current = input.trim();
+    const base = input.trim();
+    voiceBaseRef.current = base;
+    voiceAutoSendRef.current = base.length === 0;
+    voiceHasSentRef.current = false;
     voice.start(
       (text, isFinal) => {
-        setInput(() => {
-          const base = voiceBaseRef.current;
-          const chunk = text.trim();
-          if (!chunk) return base;
-          if (isFinal) {
-            const next = [base, chunk].filter(Boolean).join(" ").trim();
-            voiceBaseRef.current = next;
-            return next;
-          }
-          return [base, chunk].filter(Boolean).join(" ").trim();
-        });
+        const chunk = text.trim();
+        if (!chunk) {
+          setInput(voiceBaseRef.current);
+          return;
+        }
+
+        const baseNow = voiceBaseRef.current;
+        const full = [baseNow, chunk].filter(Boolean).join(" ").trim();
+        if (isFinal) {
+          voiceBaseRef.current = full;
+        }
+        setInput(full);
+
+        if (
+          isFinal &&
+          voiceAutoSendRef.current &&
+          !voiceHasSentRef.current &&
+          !pending &&
+          user &&
+          activeId
+        ) {
+          voiceHasSentRef.current = true;
+          voice.stop();
+          void sendPrompt(full);
+        }
       },
       (msg) => toast.error(msg),
     );
@@ -561,7 +639,7 @@ export default function ChatPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-[min(100vw-2rem,20rem)]">
                 <DropdownMenuGroup>
-                  <DropdownMenuLabel>Low usage · best $/token</DropdownMenuLabel>
+                  <DropdownMenuLabel>Low cost · lots of tokens</DropdownMenuLabel>
                   {CHAT_MODEL_BUDGET_OPTIONS.map((m) => (
                     <DropdownMenuItem
                       key={m.id}
@@ -580,30 +658,10 @@ export default function ChatPage() {
                           )}
                         </span>
                         {m.tag ? (
-                          <span className="text-[10px] font-normal text-muted-foreground">{m.tag}</span>
+                          <span className="text-[10px] font-normal text-muted-foreground">
+                            {m.tag}
+                          </span>
                         ) : null}
-                      </span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>Higher quality</DropdownMenuLabel>
-                  {CHAT_MODEL_PREMIUM_OPTIONS.map((m) => (
-                    <DropdownMenuItem
-                      key={m.id}
-                      onClick={() => {
-                        setSelectedModel(m.id);
-                        toast.success("Model updated", { description: m.label });
-                      }}
-                    >
-                      <span className="flex w-full items-center justify-between gap-2">
-                        <span className="truncate">{m.label}</span>
-                        {selectedModel === m.id ? (
-                          <Check className="size-4 shrink-0 text-primary" />
-                        ) : (
-                          <span className="size-4 shrink-0" />
-                        )}
                       </span>
                     </DropdownMenuItem>
                   ))}
@@ -674,7 +732,7 @@ export default function ChatPage() {
                     <Button
                       key={s}
                       variant="secondary"
-                      className="h-auto justify-start rounded-2xl border border-white/[0.07] bg-zinc-900/50 px-4 py-3.5 text-left text-sm font-normal leading-snug shadow-md transition hover:border-primary/35 hover:bg-zinc-800/60"
+                      className="h-11 justify-start rounded-2xl border border-white/[0.07] bg-zinc-900/50 px-4 py-2 text-left text-sm font-normal leading-snug shadow-md transition hover:border-primary/35 hover:bg-zinc-800/60"
                       onClick={() => void sendPrompt(s)}
                     >
                       {s}

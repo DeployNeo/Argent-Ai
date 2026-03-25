@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAdminAuth } from "@/lib/firebase/admin";
 import { createOtp } from "@/lib/otp-store";
+import { sendOtpEmail } from "@/lib/email/send-otp-email";
 import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -25,22 +26,58 @@ export async function POST(req: NextRequest) {
     const { idToken } = bodySchema.parse(await req.json());
     const adminAuth = await getAdminAuth();
     const decoded = await adminAuth.verifyIdToken(idToken);
-    const { otp, challengeId, expiresIn } = createOtp(decoded.uid);
+    const { otp, challengeId, expiresIn } = await createOtp(decoded.uid);
 
-    const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
-    if (webhookUrl) {
-      await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          content: `Argent AI OTP for ${decoded.email ?? decoded.uid}: **${otp}** (expires ${expiresIn}s)`,
-        }),
-      });
+    const email = decoded.email;
+    if (!email) {
+      return NextResponse.json(
+        { error: "No email found for this account. Please sign in again." },
+        { status: 400 },
+      );
+    }
+
+    try {
+      await sendOtpEmail({ to: email, otp, expiresIn });
+    } catch (emailError) {
+      console.error(emailError);
+      const message =
+        emailError instanceof Error ? emailError.message : "Could not send OTP email.";
+
+      // Developer-friendly fallback: allow OTP verification in dev even if email sending is not configured.
+      if (process.env.NODE_ENV !== "production") {
+        return NextResponse.json({
+          challengeId,
+          expiresIn,
+          debugOtp: otp,
+          debugError: message,
+        });
+      }
+
+      return NextResponse.json(
+        {
+          error:
+            "Could not send OTP email. Configure SMTP_* variables in your .env (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM).",
+          details: message,
+        },
+        { status: 500 },
+      );
     }
 
     return NextResponse.json({ challengeId, expiresIn });
   } catch (error) {
     console.error(error);
+    const details = error instanceof Error ? error.message : typeof error === "string" ? error : "Unknown error";
+
+    if (process.env.NODE_ENV !== "production") {
+      return NextResponse.json(
+        {
+          error: "Failed to generate OTP. Please try again.",
+          details,
+        },
+        { status: 400 },
+      );
+    }
+
     return NextResponse.json(
       { error: "Failed to generate OTP. Please try again." },
       { status: 400 },

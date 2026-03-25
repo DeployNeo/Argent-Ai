@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
     const { idToken, challengeId, otp } = bodySchema.parse(await req.json());
     const adminAuth = await getAdminAuth();
     const decoded = await adminAuth.verifyIdToken(idToken);
-    const result = verifyOtp(challengeId, otp, decoded.uid);
+    const result = await verifyOtp(challengeId, otp, decoded.uid);
 
     if (!result.ok) {
       const message =

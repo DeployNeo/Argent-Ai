@@ -5,6 +5,11 @@ export type ChatMessage = {
   role: Role;
   content: string;
   createdAt: number;
+  /**
+   * UI hint: while `streaming` is true we avoid expensive markdown parsing
+   * during frequent incremental updates.
+   */
+  streaming?: boolean;
 };
 
 export type ChatThread = {

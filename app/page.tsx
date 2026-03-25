@@ -39,6 +39,7 @@ export default function Home() {
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [expiresIn, setExpiresIn] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [debugOtp, setDebugOtp] = useState<string | null>(null);
 
   useEffect(() => {
     if (!expiresIn) return;
@@ -48,22 +49,66 @@ export default function Home() {
 
   const startOtp = async () => {
     const auth = getFirebaseAuth();
-    const idToken = await auth.currentUser?.getIdToken();
-    if (!idToken) throw new Error("Session not found.");
+    const postOtp = async (token: string) => {
+      return fetch("/api/auth/request-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: token }),
+      });
+    };
 
-    const res = await fetch("/api/auth/request-otp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ idToken }),
-    });
+    const user = auth.currentUser;
+    if (!user) throw new Error("Session not found.");
+
+    const requestFreshToken = async () => {
+      // `reload()` ensures we get the latest token metadata from Firebase.
+      await user.reload();
+      return user.getIdToken(true);
+    };
+
+    let res = await postOtp(await requestFreshToken());
+
+    // Some accounts can hit temporary clock/refresh edge-cases.
+    // Retry a couple of times with a forced refresh.
+    for (let i = 0; i < 2 && !res.ok; i++) {
+      const maybe = await res.json().catch(() => null);
+      const details =
+        maybe && typeof maybe.details === "string"
+          ? maybe.details
+          : maybe && typeof maybe.debugError === "string"
+            ? maybe.debugError
+            : undefined;
+      const shouldRetry =
+        typeof details === "string" &&
+        /id-token-expired|token expired|expired id token/i.test(details);
+      if (!shouldRetry) break;
+      res = await postOtp(await requestFreshToken());
+    }
+
     const data = (await res.json()) as {
       error?: string;
+      details?: string;
       challengeId?: string;
       expiresIn?: number;
+      debugOtp?: string;
+      debugError?: string;
     };
-    if (!res.ok) throw new Error(data.error ?? "Could not send verification code.");
+    if (!res.ok) {
+      const details =
+        typeof data.details === "string"
+          ? data.details
+          : typeof data.debugError === "string"
+            ? data.debugError
+            : undefined;
+      throw new Error(
+        details
+          ? `${data.error ?? "Could not send verification code."} (${details})`
+          : data.error ?? "Could not send verification code.",
+      );
+    }
     setChallengeId(data.challengeId ?? null);
     setExpiresIn(typeof data.expiresIn === "number" ? data.expiresIn : 0);
+    setDebugOtp(data.debugOtp ?? null);
     toast.success("Verification code sent.");
   };
 
@@ -80,6 +125,8 @@ export default function Home() {
       } else {
         await signInWithEmailAndPassword(auth, validated.email, validated.password);
       }
+      // Ensure we have the latest auth state right after sign-in.
+      await auth.currentUser?.reload().catch(() => {});
       await startOtp();
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -134,13 +181,6 @@ export default function Home() {
     <main className="relative flex min-h-[100dvh] items-center justify-center overflow-hidden bg-zinc-950 p-6 text-zinc-50">
       <div
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_100%_80%_at_50%_-30%,rgba(99,102,241,0.22),transparent),radial-gradient(ellipse_60%_50%_at_100%_0%,rgba(16,185,129,0.12),transparent),radial-gradient(ellipse_50%_40%_at_0%_100%,rgba(244,114,182,0.08),transparent)]"
-        aria-hidden
-      />
-      <div
-        className="pointer-events-none absolute inset-0 opacity-[0.35] mix-blend-overlay"
-        style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`,
-        }}
         aria-hidden
       />
 
@@ -254,8 +294,10 @@ export default function Home() {
               <div className="flex items-center gap-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3">
                 <ShieldCheck className="size-9 shrink-0 text-emerald-400/90" strokeWidth={1.5} />
                 <div>
-                  <p className="text-sm font-medium text-white">Check your code</p>
-                  <p className="text-xs text-zinc-400">We sent a 6-digit code to verify it is you.</p>
+                  <p className="text-sm font-medium text-white">Check your email</p>
+                  <p className="text-xs text-zinc-400">
+                    We sent a 6-digit OTP to <span className="text-zinc-200">{email}</span>.
+                  </p>
                 </div>
               </div>
               <div className="space-y-2">
@@ -272,6 +314,15 @@ export default function Home() {
                   className="h-12 rounded-xl border-white/[0.08] bg-zinc-950/50 text-center font-mono text-2xl tracking-[0.35em] text-white placeholder:text-zinc-700 focus-visible:ring-emerald-500/40"
                 />
               </div>
+                {debugOtp ? (
+                  <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 text-center">
+                    <p className="text-xs font-medium text-amber-200">Dev OTP (email not configured)</p>
+                    <p className="mt-1 font-mono text-2xl tracking-[0.28em] text-amber-100">{debugOtp}</p>
+                    <p className="mt-1 text-[11px] text-amber-200/70">
+                      This code is shown only in development (NODE_ENV !== production).
+                    </p>
+                  </div>
+                ) : null}
               <p className="text-center text-xs tabular-nums text-zinc-500">
                 Code expires in <span className="text-zinc-300">{expiresIn}s</span>
               </p>
